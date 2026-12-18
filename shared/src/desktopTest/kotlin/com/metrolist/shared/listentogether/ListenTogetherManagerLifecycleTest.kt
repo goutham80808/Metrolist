@@ -1501,6 +1501,7 @@ class ListenTogetherManagerLifecycleTest {
                         songs: List<SongItem>,
                         startIndex: Int,
                         title: String?,
+                        startPositionMs: Long,
                         expectedSelection: Long?,
                         onSelection: (Long) -> Unit,
                     ): String? {
@@ -2153,6 +2154,101 @@ class ListenTogetherManagerLifecycleTest {
             }
         }
 
+    @Test
+    fun `guest catches up after a late clock sample and slow preparation on reconnect`() =
+        runBlocking {
+            val song =
+                SongItem(id = "track-sync", title = "Synced Track", album = null, artists = emptyList(), duration = 180, thumbnail = null)
+            val playback =
+                FakePlayback().apply {
+                    connected.value = true
+                    queue.value = listOf(song)
+                    durationMs.value = 180_000L
+                }
+            val nowMs = AtomicLong(10_000L)
+            val preparedAt = CompletableDeferred<Long>()
+            val capturingPlayback =
+                object : ListenTogetherPlayback by playback {
+                    override suspend fun setPlayingFromRemote(playing: Boolean) {
+                        playback.playing.value = playing
+                    }
+
+                    override suspend fun playQueueFromRemote(
+                        songs: List<SongItem>,
+                        startIndex: Int,
+                        title: String?,
+                        startPositionMs: Long,
+                        expectedSelection: Long?,
+                        onSelection: (Long) -> Unit,
+                    ): String? {
+                        playback.currentSong.value = songs[startIndex]
+                        playback.readiness.value = PlaybackReadiness.READY
+                        playback.positionMs.value = startPositionMs
+                        preparedAt.complete(startPositionMs)
+                        nowMs.addAndGet(2_000L)
+                        return songs[startIndex].id
+                    }
+                }
+            val server = HandoffTestServer()
+            val client = loopbackClient(server.port())
+            val caller = CoroutineScope(coroutineContext + SupervisorJob())
+            val manager =
+                handoffManager(
+                    caller,
+                    client,
+                    sessionPersistenceEnabled = false,
+                    monotonicClockMs = nowMs::get,
+                    playback = capturingPlayback,
+                )
+            val codec = MessageCodec()
+            try {
+                manager.setServerUrl("wss://127.0.0.1:${server.port()}/ws")
+                manager.createRoom("Listener")
+                withTimeout(5_000) { manager.isInRoom.first { it } }
+                val ping = withTimeout(5_000) { server.pings.first { it != null }!! }
+                manager.handleReconnected(
+                    ReconnectedPayload(
+                        roomCode = "ROOM123",
+                        userId = "room-user",
+                        isHost = false,
+                        state =
+                            RoomState(
+                                roomCode = "ROOM123",
+                                hostId = "host-1",
+                                users = listOf(UserInfo("host-1", "Host", true), UserInfo("room-user", "Listener", false)),
+                                currentTrack = TrackInfo("track-sync", "Synced Track", "Artist", duration = 180_000L),
+                                isPlaying = true,
+                                position = 10_000L,
+                                lastUpdate = 48_000L,
+                            ),
+                    ),
+                )
+                yield()
+                assertFalse(preparedAt.isCompleted)
+                // The room snapshot is two seconds old when the first clock sample arrives.
+                manager.handleBinary(
+                    codec.encode(
+                        MessageTypes.PONG,
+                        PongPayload(
+                            clientTime = ping.clientTime,
+                            serverReceiveTime = 50_000L,
+                            serverSendTime = 50_000L,
+                            sequence = ping.sequence,
+                        ),
+                    ),
+                )
+                val startPos = withTimeout(5_000) { preparedAt.await() }
+                assertEquals(12_000L, startPos)
+                withTimeout(5_000) { playback.playing.first { it } }
+                assertEquals(14_000L, playback.positionMs.value)
+            } finally {
+                manager.close()
+                caller.cancel()
+                client.close()
+                server.stop()
+            }
+        }
+
     private fun loopbackClient(vararg ports: Int): HttpClient =
         HttpClient(CIO) { install(WebSockets) }.also { client ->
             client.requestPipeline.intercept(HttpRequestPipeline.Before) {
@@ -2169,7 +2265,7 @@ class ListenTogetherManagerLifecycleTest {
         roomRequestTimeoutMs: Long = 5 * 60_000L,
         codecDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
         monotonicClockMs: () -> Long = { 0L },
-        playback: FakePlayback = FakePlayback(),
+        playback: ListenTogetherPlayback = FakePlayback(),
         resolver: ListenTogetherTrackResolver = ListenTogetherTrackResolver { null },
     ) = ListenTogetherManager(
         codecDispatcher = codecDispatcher,
@@ -2443,11 +2539,13 @@ class ListenTogetherManagerLifecycleTest {
             songs: List<SongItem>,
             startIndex: Int,
             title: String?,
+            startPositionMs: Long,
             expectedSelection: Long?,
             onSelection: (Long) -> Unit,
         ): String? {
             onSelection(++playbackSelectionGeneration)
             prepare?.let { return it() }
+            positionMs.value = startPositionMs
             return songs.getOrNull(startIndex)?.id
         }
 
@@ -2466,6 +2564,11 @@ class ListenTogetherManagerLifecycleTest {
         override suspend fun setPlayingFromRemote(playing: Boolean) = Unit
 
         override suspend fun seekToFromRemote(positionMs: Long) = Unit
+
+        override suspend fun seekAndAwaitFromRemote(positionMs: Long): Boolean {
+            this.positionMs.value = positionMs
+            return true
+        }
 
         override suspend fun setPlaybackSpeedFromRemote(speed: Float) = Unit
 

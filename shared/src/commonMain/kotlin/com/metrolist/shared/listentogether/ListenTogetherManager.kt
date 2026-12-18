@@ -169,6 +169,7 @@ class ListenTogetherManager(
         const val STEADY_PING_INTERVAL_MS = 15_000L
         const val PONG_TIMEOUT_MS = 45_000L
         const val INITIAL_CLOCK_SAMPLE_COUNT = 5
+        const val INITIAL_CLOCK_SYNC_WAIT_MS = 600L
         const val CAPABILITY_TIMEOUT_MS = 5_000L
         const val CLOSE_REASON_TIMEOUT_MS = 1_000L
         const val SEND_TIMEOUT_MS = 5_000L
@@ -232,7 +233,7 @@ class ListenTogetherManager(
         val effectiveAtServerTime: Long?,
         val playing: Boolean,
         val generation: Long,
-        val ready: Boolean = true,
+        val ready: Boolean = false,
     )
 
     private data class PendingSuggestion(
@@ -1912,6 +1913,7 @@ class ListenTogetherManager(
     private fun handlePong(payload: PongPayload) {
         if (payload.sequence == 0L && payload.clientTime == 0L && payload.serverReceiveTime == 0L && payload.serverSendTime == 0L) {
             // Legacy servers answer with an empty pong without a clock sample.
+            serverClock.recordLegacyPong()
             synchronized(participationLock) { outstandingPings.clear() }
             return
         }
@@ -2172,11 +2174,34 @@ class ListenTogetherManager(
                         } else {
                             listOf(currentSong) + effectiveQueue.map { it.toSongItem() }
                         }
+                    if (
+                        _role.value == ListenTogetherRoomRole.GUEST &&
+                        socket != null &&
+                        !barrier &&
+                        playing &&
+                        effectiveAtServerTime != null &&
+                        effectiveAtServerTime > 0L &&
+                        serverClock.serverTimeNow() == null
+                    ) {
+                        // Briefly wait for the initial pong so guest playback starts near live time
+                        // instead of loading stale and hard-seeking ~2 seconds later.
+                        serverClock.awaitInitialSample(INITIAL_CLOCK_SYNC_WAIT_MS)
+                        if (superseded()) return@launch
+                    }
+                    val initialState = _roomState.value?.takeIf { it.currentTrack?.id == track.id }
+                    val initialStartPosition =
+                        serverClock.positionAt(
+                            position = initialState?.position ?: position,
+                            effectiveAtServerTime = initialState?.lastUpdate ?: effectiveAtServerTime,
+                            isPlaying = initialState?.isPlaying ?: playing,
+                            duration = track.duration.takeIf { it > 0L },
+                        )
                     val selectedTrackId =
                         playback.playQueueFromRemote(
                             songs,
                             startIndex = 0,
                             title = _roomState.value?.queueTitle,
+                            startPositionMs = initialStartPosition,
                             expectedSelection = handoffSelection,
                         ) {
                             if (generation == playbackGeneration && handoffSelection != null) handoffSelection = it
@@ -2185,12 +2210,17 @@ class ListenTogetherManager(
                     if (superseded()) return@launch
                     if (!ready) return@launch recoverFromLoadFailure(track.id)
                     val latest = _roomState.value?.takeIf { it.currentTrack?.id == track.id }
-                    val latestPosition = latest?.position ?: position
-                    val latestTime = latest?.lastUpdate ?: effectiveAtServerTime
-                    val latestPlaying = latest?.isPlaying ?: playing
                     if (barrier) {
+                        val latestPosition = latest?.position ?: position
+                        val latestTime = latest?.lastUpdate ?: effectiveAtServerTime
+                        val latestPlaying = latest?.isPlaying ?: playing
                         pendingBarrier = PendingBarrier(track.id, latestPosition, latestTime, latestPlaying, generation)
-                        playback.seekToFromRemote(adjustedPosition(latestPosition, latestTime, latestPlaying))
+                        val targetPosition = adjustedPosition(latestPosition, latestTime, latestPlaying)
+                        if (abs(targetPosition - playback.currentPositionMs()) >= 50L) {
+                            if (!seekAndAwaitReady(track.id, targetPosition, ::superseded)) return@launch
+                        }
+                        if (superseded()) return@launch
+                        pendingBarrier = pendingBarrier?.copy(ready = true) ?: return@launch
                         // Restarts of this track that arrive during a send skip their own acknowledgement.
                         do {
                             val revision = latestTrackRevision
@@ -2201,13 +2231,28 @@ class ListenTogetherManager(
                         applyPendingCanonicalQueue()
                         startBarrierTimeout(track.id)
                     } else {
+                        var timeline = latest
+                        do {
+                            val snapshot = timeline
+                            val synced =
+                                syncPosition(
+                                    snapshot?.position ?: position,
+                                    snapshot?.lastUpdate ?: effectiveAtServerTime,
+                                    snapshot?.isPlaying ?: playing,
+                                    track.id,
+                                )
+                            if (!synced || superseded()) return@launch
+                            // A pause or seek can arrive while the native player is seeking.
+                            timeline = _roomState.value?.takeIf { it.currentTrack?.id == track.id }
+                        } while (timeline?.position != snapshot?.position ||
+                            timeline?.lastUpdate != snapshot?.lastUpdate ||
+                            timeline?.isPlaying != snapshot?.isPlaying
+                        )
                         loadingTrackId = null
                         loadingQueue = null
                         applyPendingCanonicalQueue()
                         if (superseded()) return@launch
-                        syncPosition(latestPosition, latestTime, latestPlaying)
-                        if (superseded()) return@launch
-                        playback.setPlayingFromRemote(latestPlaying)
+                        playback.setPlayingFromRemote(timeline?.isPlaying ?: playing)
                         if (superseded()) return@launch
                     }
                 } catch (cancelled: CancellationException) {
@@ -2274,7 +2319,8 @@ class ListenTogetherManager(
                     val latest =
                         pendingBarrier?.takeIf { it.trackId == track.id && it.generation == generation && !it.ready } ?: return@launch
                     cancelDrift()
-                    playback.seekToFromRemote(adjustedPosition(latest.position, latest.effectiveAtServerTime, latest.playing))
+                    val target = adjustedPosition(latest.position, latest.effectiveAtServerTime, latest.playing)
+                    if (!seekAndAwaitReady(track.id, target)) return@launch
                     if (
                         generation != playbackGeneration ||
                         requestGeneration != sameTrackChangeGeneration ||
@@ -2300,6 +2346,21 @@ class ListenTogetherManager(
             }
         sameTrackChangeJob = job
         job.start()
+    }
+
+    private suspend fun seekAndAwaitReady(
+        trackId: String,
+        positionMs: Long,
+        superseded: () -> Boolean = { false },
+    ): Boolean {
+        val generation = playbackGeneration
+        val ready =
+            withTimeoutOrNull(READY_TIMEOUT_MS.milliseconds) {
+                playback.seekAndAwaitFromRemote(positionMs) && awaitReady(trackId, superseded)
+            } == true
+        if (generation != playbackGeneration || superseded()) return false
+        if (!ready) recoverFromLoadFailure(trackId)
+        return ready
     }
 
     private suspend fun awaitReady(
@@ -2352,13 +2413,8 @@ class ListenTogetherManager(
         if (pending == null) return
         readinessRecoveryJob?.cancel()
         readinessRecoveryJob = null
+        if (!syncPosition(pending.position, pending.effectiveAtServerTime, pending.playing, trackId)) return
         pendingBarrier = null
-        if (pending.playing) {
-            syncPosition(pending.position, pending.effectiveAtServerTime, true)
-        } else {
-            cancelDrift()
-            playback.seekToFromRemote(adjustedPosition(pending.position, pending.effectiveAtServerTime, false))
-        }
         playback.setPlayingFromRemote(pending.playing)
     }
 
@@ -2426,7 +2482,8 @@ class ListenTogetherManager(
         position: Long,
         effectiveAtServerTime: Long?,
         playing: Boolean,
-    ) {
+        preparingTrackId: String? = null,
+    ): Boolean {
         val target = adjustedPosition(position, effectiveAtServerTime, playing)
         when (
             val correction =
@@ -2443,13 +2500,15 @@ class ListenTogetherManager(
 
             is DriftCorrection.Seek -> {
                 cancelDrift()
+                if (preparingTrackId != null) return seekAndAwaitReady(preparingTrackId, correction.positionMs)
                 playback.seekToFromRemote(correction.positionMs)
             }
 
             is DriftCorrection.Soft -> {
-                startDrift(position, effectiveAtServerTime ?: return, correction)
+                startDrift(position, effectiveAtServerTime ?: return false, correction)
             }
         }
+        return true
     }
 
     private fun adjustedPosition(

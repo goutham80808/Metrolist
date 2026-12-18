@@ -83,6 +83,7 @@ class DesktopListenTogetherPlayback : ListenTogetherPlayback {
         songs: List<SongItem>,
         startIndex: Int,
         title: String?,
+        startPositionMs: Long,
         expectedSelection: Long?,
         onSelection: (Long) -> Unit,
     ): String? {
@@ -91,12 +92,14 @@ class DesktopListenTogetherPlayback : ListenTogetherPlayback {
         var selection = expectedSelection
 
         fun isCurrent() = selection == null || selection == playbackSelectionGeneration
+        readiness.value = PlaybackReadiness.BUFFERING
         val prepared =
             PlayerState.playTrackInternalSuspend(
                 song,
                 songs,
                 startIndex = startIndex,
                 startPaused = true,
+                startPositionMs = startPositionMs.coerceAtLeast(0L),
                 onSelection = {
                     val reserved = replacement + it
                     if (expectedSelection != null) selection = reserved
@@ -140,6 +143,12 @@ class DesktopListenTogetherPlayback : ListenTogetherPlayback {
     override suspend fun seekToFromRemote(positionMs: Long) {
         PlayerState.seekToPositionInternal(positionMs.coerceAtLeast(0L))
         DesktopDeviceConnect.manager.remote.localStateChanged()
+    }
+
+    override suspend fun seekAndAwaitFromRemote(positionMs: Long): Boolean {
+        val completed = PlayerState.seekAndAwaitFromListenTogether(positionMs)
+        DesktopDeviceConnect.manager.remote.localStateChanged()
+        return completed
     }
 
     override suspend fun setPlaybackSpeedFromRemote(speed: Float) {

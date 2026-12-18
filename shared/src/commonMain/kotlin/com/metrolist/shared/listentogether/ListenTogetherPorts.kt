@@ -55,6 +55,7 @@ interface ListenTogetherPlayback {
         songs: List<SongItem>,
         startIndex: Int = 0,
         title: String? = null,
+        startPositionMs: Long = 0L,
         expectedSelection: Long? = playbackSelectionGeneration,
         onSelection: (Long) -> Unit = {},
     ): String?
@@ -72,6 +73,9 @@ interface ListenTogetherPlayback {
     suspend fun setPlayingFromRemote(playing: Boolean)
 
     suspend fun seekToFromRemote(positionMs: Long)
+
+    /** Wait for the seek itself, since a prepared player may still report READY during a seek. */
+    suspend fun seekAndAwaitFromRemote(positionMs: Long): Boolean
 
     suspend fun setPlaybackSpeedFromRemote(speed: Float)
 

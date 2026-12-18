@@ -690,7 +690,13 @@ class AudioPlayer(
         timeoutMs: Long,
     ): Boolean {
         require(timeoutMs > 0L) { "Seek timeout must be positive" }
-        val requestVersion = requestSeek(position)
+        return awaitSeek(requestSeek(position), timeoutMs)
+    }
+
+    internal fun awaitSeek(
+        requestVersion: Long,
+        timeoutMs: Long,
+    ): Boolean {
         if (requestVersion <= 0L) return false
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         synchronized(seekLock) {
@@ -702,7 +708,7 @@ class AudioPlayer(
                 }
                 seekLock.wait(TimeUnit.NANOSECONDS.toMillis(remaining).coerceAtLeast(1L))
             }
-            val succeeded = completedSeekVersion >= requestVersion && seekFailure == null
+            val succeeded = completedSeekVersion == requestVersion && seekRequestVersion == requestVersion && seekFailure == null
             if (!succeeded) {
                 (decoder?.streamFailure ?: seekFailure)?.let { lastPrepareFailure = it }
             }
@@ -710,7 +716,7 @@ class AudioPlayer(
         }
     }
 
-    private fun requestSeek(position: Long): Long {
+    internal fun requestSeek(position: Long): Long {
         val d = decoder ?: return -1L
         val boundedPosition = position.coerceAtLeast(0L)
         val playbackQueue = frameQueue

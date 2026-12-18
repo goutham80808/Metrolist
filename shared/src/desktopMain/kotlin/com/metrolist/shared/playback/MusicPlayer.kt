@@ -1530,7 +1530,18 @@ class MusicPlayer(
     }
 
     fun seekTo(position: Long) {
-        if (_currentSong.value?.isLive == true) return
+        beginSeek(position)
+    }
+
+    suspend fun seekToAndAwait(position: Long): Boolean {
+        if (_currentSong.value?.isLive == true) return true
+        val (source, version) = beginSeek(position) ?: return false
+        val completed = withContext(Dispatchers.IO) { source.awaitSeek(version, RECOVERY_SEEK_TIMEOUT_MS) }
+        return completed && synchronized(playerLock) { audioPlayer === source }
+    }
+
+    private fun beginSeek(position: Long): Pair<AudioPlayer, Long>? {
+        if (_currentSong.value?.isLive == true) return null
         PlaybackEventLog.info(
             PlaybackEventKind.PLAYER,
             "Seek requested to ${position}ms.",
@@ -1544,7 +1555,8 @@ class MusicPlayer(
             val playbackPlayer = audioPlayer
             val playbackInstanceId = currentPlaybackInstanceId
             val fromPositionMs = playbackPlayer.getMeasuredCurrentPosition()
-            if (!playbackPlayer.seekTo(position)) return
+            val version = playbackPlayer.requestSeek(position)
+            if (version < 0L) return null
             controlStateGeneration++
             seekGeneration++
             recoveryReportingFloor = null
@@ -1557,6 +1569,7 @@ class MusicPlayer(
             if (controllerClock == null) {
                 _currentPosition.value = normalizedPosition
             }
+            return playbackPlayer to version
         }
     }
 

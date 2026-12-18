@@ -2218,6 +2218,22 @@ internal class IosPlaybackController(
         listenTogether?.sendSeek(player.currentPositionMs())
     }
 
+    internal suspend fun seekAndAwaitFromListenTogether(positionMs: Long): Boolean {
+        if (!canApplyListenTogetherPlayback || pendingPlayback.value != null) return false
+        if (castOwnsPlayback) {
+            val before = castManager.state.value
+            castManager.seekTo(positionMs)
+            savePlaybackState()
+            val after = castManager.state.value
+            return after.isConnected && after.mediaGeneration == before.mediaGeneration && after.seekGeneration != before.seekGeneration
+        }
+        val completed = CompletableDeferred<Boolean>()
+        player.seekTo(positionMs, onComplete = { completed.complete(it) })
+        val success = completed.await()
+        if (success) savePlaybackState()
+        return success
+    }
+
     internal fun seekFromListenTogether(
         positionMs: Long,
         publishCommand: Boolean = true,
@@ -2466,7 +2482,8 @@ internal class IosPlaybackController(
         songs: List<SongItem>,
         startIndex: Int,
         title: String?,
-        shouldCommit: () -> Boolean,
+        startPositionMs: Long = 0L,
+        shouldCommit: () -> Boolean = { true },
     ): String? {
         deviceConnectRemote?.stopAndAwait(clearPeers = false)
         val song = songs.getOrNull(startIndex) ?: return null
@@ -2475,7 +2492,7 @@ internal class IosPlaybackController(
                 song,
                 songs,
                 startIndex,
-                startPositionMs = 0L,
+                startPositionMs = startPositionMs.coerceAtLeast(0L),
                 startPlaying = false,
                 preserveShuffle = false,
                 shouldCommit = shouldCommit,

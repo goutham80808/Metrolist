@@ -1,7 +1,10 @@
 package com.metrolist.shared.listentogether.network
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.time.Duration.Companion.milliseconds
 
 class ServerClock(
     private val elapsedRealtime: () -> Long,
@@ -10,6 +13,7 @@ class ServerClock(
         val offsetMs: Double? = null,
         val bestRoundTripMs: Long = Long.MAX_VALUE,
         val sampleCount: Int = 0,
+        val legacyPong: Boolean = false,
     )
 
     private val state = MutableStateFlow(State())
@@ -49,6 +53,16 @@ class ServerClock(
     fun serverTimeNow(): Long? = state.value.offsetMs?.let { (elapsedRealtime() + it).toLong() }
 
     fun sampleCount(): Int = state.value.sampleCount
+
+    fun recordLegacyPong() {
+        state.update { it.copy(legacyPong = true) }
+    }
+
+    suspend fun awaitInitialSample(timeoutMs: Long) {
+        withTimeoutOrNull(timeoutMs.milliseconds) {
+            state.first { it.offsetMs != null || it.legacyPong }
+        }
+    }
 
     fun positionAt(
         position: Long,

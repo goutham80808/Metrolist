@@ -29,7 +29,9 @@ Both codecs reject negative playback positions, revisions outside the shared sig
 
 Encode on `Dispatchers.Default` in send order, capturing negotiated compression. Decode sequentially off the caller dispatcher. Discard results after a connection-generation change before updating room or playback state.
 
-Empty legacy pongs confirm transport liveness without calibrating the clock. Host queue imports wait for the track prepared by the platform after filtering and audio counterpart selection; failed preparation keeps the import available for retry. Guests still require the host's exact track. Cancel stops the job belonging to the displayed pending import. Dismissing a newer import leaves an earlier import running.
+Guests joining during playback wait up to 600 ms for the first clock sample and prepare at the projected room position. Empty legacy pongs end the wait without calibrating the clock.
+
+Host queue imports wait for the track prepared by the platform after filtering and audio counterpart selection; failed preparation keeps the import available for retry. Guests still require the host's exact track. Cancel stops the job belonging to the displayed pending import. Dismissing a newer import leaves an earlier import running.
 
 ## Host transfer
 
@@ -39,7 +41,7 @@ The new host loads the room track and syncs playback even when paused. A transfe
 
 ## Queue and recovery
 
-Retain the committed queue and station metadata until room audio preparation succeeds. Prepare remote queues paused. Guests resume after synchronization; host imports explicitly start playback. Failed or canceled loads preserve committed state. Recovery stays paused even if the host sends play. Empty sync snapshots cancel pending loads and pause without discarding the loaded track. A confirmed idle room with an empty queue clears upcoming entries and, when no track is loaded, the saved Android queue.
+Retain the committed queue and station metadata until room audio preparation succeeds. Prepare remote queues paused. Guests wait for corrective seeks to finish before acknowledging readiness or resuming playback. Host imports explicitly start playback. Failed or canceled loads preserve committed state. Recovery stays paused even if the host sends play. Empty sync snapshots cancel pending loads and pause without discarding the loaded track. A confirmed idle room with an empty queue clears upcoming entries and, when no track is loaded, the saved Android queue.
 
 Read the player's queue snapshot and current occurrence for publication. Hosts publish at most 1,000 upcoming tracks within metroserver's 200 KiB queue estimate, so every snapshot fits the 256 KiB envelope; later tracks stay in the host's local queue. Serialize server updates with host publication and preserve unpublished host edits. Preserve duplicate occurrences, canonical upcoming order and empty replacements. Consume legacy host queue acknowledgements once.
 

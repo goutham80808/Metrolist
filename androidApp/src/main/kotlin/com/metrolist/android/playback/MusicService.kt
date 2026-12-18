@@ -1503,10 +1503,15 @@ class MusicService :
     }
 
     fun seekCastTo(positionMs: Long) {
-        serviceScope.launch {
-            castManager.seekTo(positionMs)
-            updateWidgetProgress()
-        }
+        serviceScope.launch { seekCastAndAwait(positionMs) }
+    }
+
+    suspend fun seekCastAndAwait(positionMs: Long): Boolean {
+        val before = castManager.state.value
+        castManager.seekTo(positionMs)
+        updateWidgetProgress()
+        val after = castManager.state.value
+        return after.isConnected && after.mediaGeneration == before.mediaGeneration && after.seekGeneration != before.seekGeneration
     }
 
     fun seekTo(
@@ -3726,11 +3731,20 @@ class MusicService :
         songs: List<SongItem>,
         startIndex: Int,
         title: String?,
+        startPositionMs: Long = 0L,
     ): String? {
+        val coercedPositionMs = startPositionMs.coerceAtLeast(0L)
         if (castManager.state.value.isConnected) {
             val (playableSongs, selectedIndex) =
                 filteredQueueSelection(songs, startIndex, queueBlockFilter()) ?: return null
-            playQueue(playableSongs, selectedIndex, queueTitle = title, fromRemote = true, startPlaying = false)
+            playQueue(
+                playableSongs,
+                selectedIndex,
+                queueTitle = title,
+                fromRemote = true,
+                startPositionMs = coercedPositionMs,
+                startPlaying = false,
+            )
             return playableSongs[selectedIndex].id
         }
         player.pause()
@@ -3738,7 +3752,7 @@ class MusicService :
         val requestId = player.latestQueuePlaybackRequestId
         val loaded =
             queueCoordinator.playQueueFromRemote(songs, startIndex, title) { song, isCurrent ->
-                playQueueRequest(QueuePlaybackRequest(requestId, song, resumePlayback = false)) {
+                playQueueRequest(QueuePlaybackRequest(requestId, song, positionMs = coercedPositionMs, resumePlayback = false)) {
                     isCurrent() && requestId == player.latestQueuePlaybackRequestId && !castManager.state.value.isConnected
                 }
             }

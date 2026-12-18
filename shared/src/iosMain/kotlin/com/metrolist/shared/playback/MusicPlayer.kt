@@ -759,8 +759,8 @@ class MusicPlayer internal constructor(
                         handlePlaybackFailed()
                     } else {
                         readinessFlow.value =
-                            if (currentItem.status ==
-                                AVPlayerItemStatusReadyToPlay
+                            if (currentItem.status == AVPlayerItemStatusReadyToPlay &&
+                                !isResourceReloadSeekPending && !isPositionSeekPending
                             ) {
                                 PlaybackReadiness.READY
                             } else {
@@ -1218,6 +1218,7 @@ class MusicPlayer internal constructor(
             cleanupItemObservers()
             isResourceReloadSeekPending = false
         }
+        isPositionSeekPending = false
         readinessFlow.value = PlaybackReadiness.BUFFERING
         _currentPlaybackResource.value = resource
         _currentSong.value = song
@@ -1261,16 +1262,18 @@ class MusicPlayer internal constructor(
             previousPlayer.replaceCurrentItemWithPlayerItem(null)
             player = reusablePrepared.player
             preparedPlayback = null
-            val generation = resourceReloadGeneration
-            isPositionSeekPending = true
-            player.seekToTime(
-                CMTimeMakeWithSeconds(0.0, 600),
-                toleranceBefore = CMTimeMakeWithSeconds(0.0, 600),
-                toleranceAfter = CMTimeMakeWithSeconds(0.0, 600),
-            ) {
-                if (generation == resourceReloadGeneration) {
-                    isPositionSeekPending = false
-                    sampleChanges.trySend(Unit)
+            if (positionMs == 0L) {
+                val generation = resourceReloadGeneration
+                isPositionSeekPending = true
+                player.seekToTime(
+                    CMTimeMakeWithSeconds(0.0, 600),
+                    toleranceBefore = CMTimeMakeWithSeconds(0.0, 600),
+                    toleranceAfter = CMTimeMakeWithSeconds(0.0, 600),
+                ) {
+                    if (generation == resourceReloadGeneration) {
+                        isPositionSeekPending = false
+                        sampleChanges.trySend(Unit)
+                    }
                 }
             }
         } else {
@@ -1652,9 +1655,13 @@ class MusicPlayer internal constructor(
     fun seekTo(
         position: Long,
         publishCommand: Boolean = true,
+        onComplete: ((Boolean) -> Unit)? = null,
     ) {
         // An automatic skip was calculated for the outgoing song.
-        if (completeCrossfadeBridge() && (!publishCommand || player.currentItem == null)) return
+        if (completeCrossfadeBridge() && (!publishCommand || player.currentItem == null)) {
+            onComplete?.invoke(false)
+            return
+        }
         if (publishCommand) playbackCommandEvents.update { it + 1 }
         _currentPosition.value = currentPositionMs()
         sampleChanges.trySend(Unit)
@@ -1693,8 +1700,9 @@ class MusicPlayer internal constructor(
             targetTime,
             toleranceBefore = zeroCMTime,
             toleranceAfter = zeroCMTime,
-        ) { _ ->
-            if (seekGeneration == resourceReloadGeneration && seekPlaybackInstanceId == playbackInstanceId) {
+        ) { finished ->
+            val current = seekGeneration == resourceReloadGeneration && seekPlaybackInstanceId == playbackInstanceId
+            if (current) {
                 isPositionSeekPending = false
                 sampleChanges.trySend(Unit)
                 if (resumeAfterReloadSeek && wantsPlayback) {
@@ -1705,6 +1713,7 @@ class MusicPlayer internal constructor(
                     player.rate = _playbackSpeed.value
                 }
             }
+            onComplete?.invoke(current && finished)
         }
         _currentPosition.value = position
         if (!publishCommand) automaticSeekEvents.update { it + 1 }

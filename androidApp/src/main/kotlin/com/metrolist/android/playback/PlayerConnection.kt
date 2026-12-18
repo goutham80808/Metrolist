@@ -1950,13 +1950,14 @@ class PlayerConnection(
         songs: List<SongItem>,
         startIndex: Int,
         title: String?,
-        expectedSelection: Long?,
-        onSelection: (Long) -> Unit,
+        startPositionMs: Long = 0L,
+        expectedSelection: Long? = null,
+        onSelection: (Long) -> Unit = {},
     ): String? {
         awaitConnected()
         if (expectedSelection != null && expectedSelection != explicitPlaybackGeneration) return null
         onSelection(reserveExplicitPlaybackGeneration())
-        return musicService?.playQueueFromRemote(songs, startIndex, title)
+        return musicService?.playQueueFromRemote(songs, startIndex, title, startPositionMs)
     }
 
     fun setQueueTitleFromRemote(title: String?) {
@@ -1995,6 +1996,18 @@ class PlayerConnection(
 
     fun seekToFromRemote(positionMs: Long) {
         seekToInternal(positionMs, source = PlaybackSeekSource("listen_together"))
+    }
+
+    suspend fun seekAndAwaitFromRemote(positionMs: Long): Boolean {
+        val service = musicService ?: return false
+        if (_castState.value.isConnected) return service.seekCastAndAwait(positionMs)
+        val player = service.player
+        val instance = player.currentPlaybackInstanceId
+        seekToFromRemote(positionMs)
+        if (player.playbackState == Player.STATE_BUFFERING) {
+            player.playbackStateFlow.first { it != Player.STATE_BUFFERING }
+        }
+        return player.currentPlaybackInstanceId == instance && player.playbackState == Player.STATE_READY
     }
 
     fun setPlaybackSpeedFromRemote(speed: Float) {

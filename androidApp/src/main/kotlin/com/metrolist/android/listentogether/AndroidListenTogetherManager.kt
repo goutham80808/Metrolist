@@ -280,7 +280,11 @@ private class AndroidListenTogetherPlayback(
             }
     }
 
-    override fun currentPositionMs(): Long = currentPlayer?.currentPositionMs() ?: positionMs.value
+    override fun currentPositionMs(): Long {
+        val player = currentPlayer ?: return positionMs.value
+        val cast = player.castState.value
+        return if (cast.isConnected) cast.positionMs else player.currentPositionMs()
+    }
 
     override fun currentQueueTitle(): String? = currentPlayer?.queueTitle?.value
 
@@ -298,6 +302,7 @@ private class AndroidListenTogetherPlayback(
         songs: List<SongItem>,
         startIndex: Int,
         title: String?,
+        startPositionMs: Long,
         expectedSelection: Long?,
         onSelection: (Long) -> Unit,
     ): String? {
@@ -305,7 +310,7 @@ private class AndroidListenTogetherPlayback(
         readiness.value = PlaybackReadiness.BUFFERING
         var selection = expectedSelection
         val selectedTrackId =
-            player.playQueueFromRemote(songs, startIndex, title, expectedSelection) {
+            player.playQueueFromRemote(songs, startIndex, title, startPositionMs, expectedSelection) {
                 if (expectedSelection != null) selection = it
                 onSelection(it)
             }
@@ -351,6 +356,13 @@ private class AndroidListenTogetherPlayback(
     override suspend fun seekToFromRemote(positionMs: Long) {
         currentPlayer?.seekToFromRemote(positionMs)
         AndroidDeviceConnect.manager.remote.localStateChanged(trackChanged = false)
+    }
+
+    override suspend fun seekAndAwaitFromRemote(positionMs: Long): Boolean {
+        val player = currentPlayer ?: return false
+        val completed = player.seekAndAwaitFromRemote(positionMs)
+        AndroidDeviceConnect.manager.remote.localStateChanged(trackChanged = false)
+        return completed && player === currentPlayer
     }
 
     override suspend fun setPlaybackSpeedFromRemote(speed: Float) {

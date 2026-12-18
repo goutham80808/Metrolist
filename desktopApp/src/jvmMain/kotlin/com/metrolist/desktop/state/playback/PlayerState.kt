@@ -3739,6 +3739,7 @@ object PlayerState {
         resumeCurrent: Boolean = false,
         // Synchronized songs load paused and start later, so startPaused does not say whether playback is wanted.
         wantsPlayback: () -> Boolean = { true },
+        startPositionMs: Long = 0L,
         onSelection: (Long) -> Unit = {},
         shouldCommit: () -> Boolean = { true },
     ): Boolean {
@@ -3818,7 +3819,13 @@ object PlayerState {
                 if (pendingTransitionId != null) {
                     player.playPending(song, resource, pendingTransitionId, startPaused, ::isCurrent)
                 } else {
-                    player.prepareAndPlay(song, resource, resumePlayback = !startPaused, shouldCommit = ::isCurrent)
+                    player.prepareAndPlay(
+                        song,
+                        resource,
+                        positionMs = startPositionMs.coerceAtLeast(0L),
+                        resumePlayback = !startPaused,
+                        shouldCommit = ::isCurrent,
+                    )
                 }
             if (localResource != null) {
                 if (!isCurrent()) return@withTrackedPlaybackTransition false
@@ -5188,14 +5195,16 @@ object PlayerState {
             else -> pendingResumePosition?.second ?: player.currentPlaybackPositionMs()
         }
 
-    private suspend fun seekCastTo(positionMs: Long) {
+    private suspend fun seekCastTo(positionMs: Long): Boolean {
         val remote = castManager.state.value
         val targetMs = positionMs.coerceAtLeast(0L)
         castManager.seekTo(targetMs)
         val current = castManager.state.value
         if (current.isConnected && current.device?.id == remote.device?.id && current.mediaGeneration == remote.mediaGeneration) {
             mediaPositionDiscontinuities.emit(targetMs)
+            return current.seekGeneration != remote.seekGeneration
         }
+        return false
     }
 
     fun seekToPosition(
@@ -5230,8 +5239,27 @@ object PlayerState {
             scope.launch { seekCastTo(positionMs) }
             return
         }
-        // The current song may already have ended into the next one's output, which its pending EOF promotes.
-        if (!player.releaseOutputHandoff()) return
+        seekLocal(positionMs) {
+            // The current song may already have ended into the next one's output, which its pending EOF promotes.
+            if (!player.releaseOutputHandoff()) return
+            player.seekTo(it)
+        }
+    }
+
+    suspend fun seekAndAwaitFromListenTogether(positionMs: Long): Boolean {
+        if (isLiveStream) return true
+        if (castManager.state.value.isConnected) return seekCastTo(positionMs)
+        seekLocal(positionMs) {
+            if (!player.releaseOutputHandoff()) return true
+            if (!player.seekToAndAwait(it)) return false
+        }
+        return true
+    }
+
+    private inline fun seekLocal(
+        positionMs: Long,
+        seek: (Long) -> Unit,
+    ) {
         cancelCrossfadeForManualAction()
         invalidatePersistedRestore()
         val dur = player.duration.value
@@ -5243,7 +5271,7 @@ object PlayerState {
             persistPlaybackState()
             return
         }
-        player.seekTo(targetMs)
+        seek(targetMs)
         video.seekTo(targetMs)
         persistPlaybackState()
         podcastProgress.flush(force = true)

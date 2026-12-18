@@ -54,9 +54,10 @@ internal class IosListenTogetherPlayback(
         songs: List<SongItem>,
         startIndex: Int,
         title: String?,
+        startPositionMs: Long,
         expectedSelection: Long?,
         onSelection: (Long) -> Unit,
-    ) = controller.playQueueFromListenTogether(songs, startIndex, title) {
+    ) = controller.playQueueFromListenTogether(songs, startIndex, title, startPositionMs) {
         expectedSelection == null || expectedSelection == playbackSelectionGeneration
     }
 
@@ -73,6 +74,8 @@ internal class IosListenTogetherPlayback(
     override suspend fun setPlayingFromRemote(playing: Boolean) = controller.setPlayingFromListenTogether(playing)
 
     override suspend fun seekToFromRemote(positionMs: Long) = controller.seekFromListenTogether(positionMs)
+
+    override suspend fun seekAndAwaitFromRemote(positionMs: Long) = controller.seekAndAwaitFromListenTogether(positionMs)
 
     override suspend fun setPlaybackSpeedFromRemote(speed: Float) = player.setPlaybackSpeed(speed)
 
