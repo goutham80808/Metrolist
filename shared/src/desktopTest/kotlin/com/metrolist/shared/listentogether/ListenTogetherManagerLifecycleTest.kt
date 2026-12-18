@@ -14,7 +14,9 @@ import androidx.compose.ui.unit.LayoutDirection
 import com.metrolist.listentogether.codec.MessageCodec
 import com.metrolist.shared.listentogether.network.ApproveSuggestionPayload
 import com.metrolist.shared.listentogether.network.ErrorPayload
+import com.metrolist.shared.listentogether.network.HostChangedPayload
 import com.metrolist.shared.listentogether.network.JoinRejectedPayload
+import com.metrolist.shared.listentogether.network.JoinRequestPayload
 import com.metrolist.shared.listentogether.network.JoinRoomPayload
 import com.metrolist.shared.listentogether.network.KickUserPayload
 import com.metrolist.shared.listentogether.network.MessageTypes
@@ -35,7 +37,9 @@ import com.metrolist.shared.listentogether.network.SuggestionReceivedPayload
 import com.metrolist.shared.listentogether.network.SuggestionSubmittedPayload
 import com.metrolist.shared.listentogether.network.SyncStatePayload
 import com.metrolist.shared.listentogether.network.TrackInfo
+import com.metrolist.shared.listentogether.network.TransferHostPayload
 import com.metrolist.shared.listentogether.network.UserInfo
+import com.metrolist.shared.listentogether.network.UserJoinedPayload
 import com.metrolist.shared.listentogether.network.isAllowedListenTogetherServerUrl
 import com.metrolist.shared.model.SongItem
 import com.metrolist.shared.settings.ContentUndoHints
@@ -1230,6 +1234,54 @@ class ListenTogetherManagerLifecycleTest {
     }
 
     @Test
+    fun transferHostTargetsConnectedGuestsAndHostDemotionClearsPendingModeration() =
+        runBlocking {
+            val server = HandoffTestServer()
+            val client = loopbackClient(server.port())
+            val caller = CoroutineScope(coroutineContext + SupervisorJob())
+            val manager = handoffManager(caller, client, sessionPersistenceEnabled = false)
+            val codec = MessageCodec()
+            try {
+                manager.setServerUrl("wss://127.0.0.1:${server.port()}/ws")
+                manager.createRoom("Host")
+                withTimeout(5_000) { manager.isInRoom.first { it } }
+
+                manager.handleBinary(codec.encode(MessageTypes.USER_JOINED, UserJoinedPayload("guest-1", "Guest")))
+                manager.handleBinary(codec.encode(MessageTypes.JOIN_REQUEST, JoinRequestPayload("pending-1", "Pending")))
+                manager.handleBinary(
+                    codec.encode(
+                        MessageTypes.SUGGESTION_RECEIVED,
+                        SuggestionReceivedPayload(
+                            suggestionId = "sug-1",
+                            fromUserId = "guest-1",
+                            fromUsername = "Guest",
+                            trackInfo = TrackInfo("track-1", "Track 1", "Artist", duration = 180_000L),
+                        ),
+                    ),
+                )
+                assertEquals(1, manager.pendingJoinRequests.value.size)
+                assertEquals(1, manager.pendingSuggestions.value.size)
+
+                // Self or unknown targets must not emit a transfer command.
+                manager.transferHost("room-user")
+                manager.transferHost("unknown-user")
+                manager.transferHost("guest-1")
+                withTimeout(5_000) { server.transferredHosts.first { it.isNotEmpty() } }
+                assertEquals(listOf("guest-1"), server.transferredHosts.value)
+
+                manager.handleBinary(codec.encode(MessageTypes.HOST_CHANGED, HostChangedPayload("guest-1", "Guest")))
+                assertEquals(ListenTogetherRoomRole.GUEST, manager.role.value)
+                assertTrue(manager.pendingJoinRequests.value.isEmpty())
+                assertTrue(manager.pendingSuggestions.value.isEmpty())
+            } finally {
+                manager.close()
+                caller.cancel()
+                client.close()
+                server.stop()
+            }
+        }
+
+    @Test
     fun `host publishes paused seek and same ID occurrence once including after reconnect`() =
         runBlocking {
             val codec = MessageCodec()
@@ -1415,6 +1467,15 @@ class ListenTogetherManagerLifecycleTest {
                         .map { it.id },
                     "Reconnect must publish the offline queue edit",
                 )
+                val pausesBeforeTransfer = actions.value.count { it.action == PlaybackActions.PAUSE }
+                manager.handleBinary(codec.encode(MessageTypes.HOST_CHANGED, HostChangedPayload("guest", "Guest")))
+                manager.handleBinary(codec.encode(MessageTypes.HOST_CHANGED, HostChangedPayload("host", "Listener")))
+                manager.publishHostPlaybackChange(trackChanged = false)
+                withTimeout(5_000) {
+                    actions.first { messages -> messages.count { it.action == PlaybackActions.PAUSE } > pausesBeforeTransfer }
+                }
+                assertEquals(2, actions.value.count { it.action == PlaybackActions.CHANGE_TRACK }, "After host transfer: ${actions.value}")
+
                 val pausesBeforeStop = actions.value.count { it.action == PlaybackActions.PAUSE }
                 playback.currentSong.value = null
                 playback.queue.value = emptyList()
@@ -2002,6 +2063,7 @@ class ListenTogetherManagerLifecycleTest {
         /** Track IDs awaiting a host decision; the real server deduplicates only these. */
         val pendingSuggestionIds = MutableStateFlow<Set<String>>(emptySet())
         val kickedUsers = MutableStateFlow<List<String>>(emptyList())
+        val transferredHosts = MutableStateFlow<List<String>>(emptyList())
         val suggestionAttempts = AtomicInteger(0)
         private val activeSession = AtomicBoolean(false)
         private val resumableSession = AtomicBoolean(false)
@@ -2104,6 +2166,10 @@ class ListenTogetherManagerLifecycleTest {
 
                         MessageTypes.KICK_USER -> {
                             kickedUsers.value += (codec.decodePayload(type, envelope.payload) as KickUserPayload).userId
+                        }
+
+                        MessageTypes.TRANSFER_HOST -> {
+                            transferredHosts.value += (codec.decodePayload(type, envelope.payload) as TransferHostPayload).newHostId
                         }
 
                         MessageTypes.PING -> {

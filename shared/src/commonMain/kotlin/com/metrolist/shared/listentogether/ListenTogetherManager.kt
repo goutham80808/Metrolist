@@ -44,6 +44,7 @@ import com.metrolist.shared.listentogether.network.SuggestionRejectedPayload
 import com.metrolist.shared.listentogether.network.SuggestionSubmittedPayload
 import com.metrolist.shared.listentogether.network.SyncStatePayload
 import com.metrolist.shared.listentogether.network.TrackInfo
+import com.metrolist.shared.listentogether.network.TransferHostPayload
 import com.metrolist.shared.listentogether.network.UserDisconnectedPayload
 import com.metrolist.shared.listentogether.network.UserInfo
 import com.metrolist.shared.listentogether.network.UserJoinedPayload
@@ -678,6 +679,15 @@ class ListenTogetherManager(
         userId: String,
         reason: String? = null,
     ) = launchSend(MessageTypes.KICK_USER, KickUserPayload(userId, reason))
+
+    fun transferHost(newHostId: String) {
+        if (_role.value != ListenTogetherRoomRole.HOST || !_isInRoom.value) return
+        val target =
+            _roomState.value?.users?.firstOrNull {
+                it.userId == newHostId && it.userId != _userId.value && it.isConnected
+            } ?: return
+        launchSend(MessageTypes.TRANSFER_HOST, TransferHostPayload(target.userId))
+    }
 
     fun approveSuggestion(suggestionId: String) {
         synchronized(participationLock) { autoApprovingSuggestions.remove(suggestionId) }
@@ -1697,12 +1707,20 @@ class ListenTogetherManager(
                     users = state.users.map { it.copy(isHost = it.userId == payload.newHostId) },
                 )
             }
-        if (!becameHost) synchronized(participationLock) { autoApprovingSuggestions.clear() }
-        _role.value = if (becameHost) ListenTogetherRoomRole.HOST else ListenTogetherRoomRole.GUEST
-        if (becameHost) {
+        if (!becameHost) {
+            synchronized(participationLock) { autoApprovingSuggestions.clear() }
+            _pendingJoinRequests.value = emptyList()
+            _pendingSuggestions.value = emptyList()
+        } else {
             resetHostObservation()
-            _roomState.value?.let { applyRoomState(it, barrier = false) }
+            // Seed the observer before promotion so its first publication keeps the current track.
+            if (hasLoadedRoomTrack) {
+                lastTrackId = playback.currentSong.value?.id
+                lastTrackInstanceId = playback.playbackInstanceId()
+            }
         }
+        _role.value = if (becameHost) ListenTogetherRoomRole.HOST else ListenTogetherRoomRole.GUEST
+        if (becameHost) _roomState.value?.let { applyRoomState(it, barrier = false) }
         persistSession(isHost = becameHost)
         emitNotice(if (becameHost) ListenTogetherText.BECAME_HOST else ListenTogetherText.HOST_CHANGED)
     }

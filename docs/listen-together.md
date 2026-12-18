@@ -37,6 +37,8 @@ Retain the committed queue and station metadata until room audio preparation suc
 
 Read the player's queue snapshot and current occurrence for publication. Hosts publish at most 1,000 upcoming tracks within metroserver's 200 KiB queue estimate, so every snapshot fits the 256 KiB envelope; later tracks stay in the host's local queue. Serialize server updates with host publication and preserve unpublished host edits. Preserve duplicate occurrences, canonical upcoming order and empty replacements. Consume legacy host queue acknowledgements once.
 
+Hosts can transfer control to a connected listener. Wait for the server to confirm the new host. When the promoted listener already has the room track loaded, keep the current playback instance so the transfer does not trigger a new buffering round.
+
 Publish host track changes when the player's current song changes. Keep periodic timeline updates. Coalesce newer observations while a publication waits for delivery, and record its result before publishing again. Guests reuse matching tracks from the player queue with the host's metadata before requesting metadata for an unfamiliar track, and still wait for buffer synchronization before playing.
 
 Removing the final host track pauses guests and clears the upcoming queue. The server retains last-track metadata because `change_track` requires a track; clearing it needs an upstream action.

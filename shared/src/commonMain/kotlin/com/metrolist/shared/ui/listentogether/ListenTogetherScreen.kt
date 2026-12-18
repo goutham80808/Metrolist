@@ -216,6 +216,7 @@ import com.metrolist.shared.generated.resources.listen_together_suggestion_waiti
 import com.metrolist.shared.generated.resources.listen_together_sync_volume
 import com.metrolist.shared.generated.resources.listen_together_sync_volume_desc
 import com.metrolist.shared.generated.resources.listen_together_track_load_failed
+import com.metrolist.shared.generated.resources.listen_together_transfer_host
 import com.metrolist.shared.generated.resources.listen_together_username_required
 import com.metrolist.shared.generated.resources.listen_together_users
 import com.metrolist.shared.generated.resources.listen_together_waiting_for_approval
@@ -1659,6 +1660,7 @@ private fun ListenTogetherRoomScreen(
                             hostId = roomState.hostId,
                             isHost = isHost,
                             currentUserId = manager.userId.collectAsState().value,
+                            onTransferHost = manager::transferHost,
                             onKick = manager::kickUser,
                             onBlock = manager::blockUser,
                         )
@@ -1994,6 +1996,7 @@ private fun ConnectedUsersCard(
     hostId: String,
     isHost: Boolean,
     currentUserId: String?,
+    onTransferHost: (String) -> Unit,
     onKick: (String) -> Unit,
     onBlock: (UserInfo) -> Unit,
 ) {
@@ -2017,8 +2020,10 @@ private fun ConnectedUsersCard(
                     ConnectedUserAvatar(
                         user = user,
                         isHost = user.userId == hostId,
+                        showTransferHost = isHost && !isSelf && user.isConnected,
                         showKick = isHost && !isSelf,
                         showBlock = !isSelf,
+                        onTransferHost = { onTransferHost(user.userId) },
                         onKick = { onKick(user.userId) },
                         onBlock = { onBlock(user) },
                     )
@@ -2032,13 +2037,15 @@ private fun ConnectedUsersCard(
 private fun ConnectedUserAvatar(
     user: UserInfo,
     isHost: Boolean,
+    showTransferHost: Boolean,
     showKick: Boolean,
     showBlock: Boolean,
+    onTransferHost: () -> Unit,
     onKick: () -> Unit,
     onBlock: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val hasMenu = showKick || showBlock
+    val hasMenu = showTransferHost || showKick || showBlock
     val containerColor =
         if (user.isConnected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
     val contentColor =
@@ -2112,6 +2119,16 @@ private fun ConnectedUserAvatar(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )
+            if (showTransferHost) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(Res.string.listen_together_transfer_host)) },
+                    leadingIcon = { Icon(MetrolistIcons.Outlined.Star, contentDescription = null) },
+                    onClick = {
+                        menuExpanded = false
+                        onTransferHost()
+                    },
+                )
+            }
             if (showKick) {
                 DropdownMenuItem(
                     text = { Text(stringResource(Res.string.kick_user)) },

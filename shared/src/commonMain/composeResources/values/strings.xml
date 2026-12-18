@@ -3487,6 +3487,8 @@
     <string name="suggest_to_host">Suggest to host</string>
     <!-- Translators: Imperative action label for kick user in the Listen Together. -->
     <string name="kick_user">Kick</string>
+    <!-- Translators: Imperative action label to transfer the host role to another user in Listen Together. -->
+    <string name="listen_together_transfer_host">Make host</string>
     <!-- Translators: Imperative action label for enter username; retained for translation compatibility but not currently referenced by app code. -->
     <!-- Translators: Imperative action label for enter room code; retained for translation compatibility but not currently referenced by app code. -->
     <!-- Translators: Label for resync; retained for translation compatibility but not currently referenced by app code. -->
